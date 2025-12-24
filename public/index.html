@@ -1,0 +1,97 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>IHP Tool Site</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 40px; max-width: 1200px; }
+    label { display:block; margin-top: 12px; font-weight: 600; }
+    input, textarea { width: 100%; padding: 10px; margin-top: 6px; }
+    button { margin-top: 14px; padding: 10px 16px; font-weight: 700; cursor: pointer; }
+    .card { border: 1px solid #ddd; padding: 18px; border-radius: 12px; margin-top: 18px; }
+    .row { display:flex; gap: 12px; }
+    .row > div { flex: 1; }
+    pre { white-space: pre-wrap; background: #0b0b0b10; padding: 12px; border-radius: 10px; overflow-x: auto; }
+    #locationsOut { white-space: pre-wrap; }
+    .hint { color: #555; font-size: 0.95rem; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Oral History Curation Tool Site</h1>
+
+  <div class="card">
+    <h2>SRT Captions to PDF Transcript Converter</h2>
+
+    <label>Upload .srt caption file</label>
+    <input id="srtFile" type="file" accept=".srt" />
+
+    <div class="row">
+      <div>
+        <label>Interviewer FULL name </label>
+        <input id="interviewer" type="text" />
+      </div>
+      <div>
+        <label>Interviewee FULL name </label>
+        <input id="interviewee" type="text" />
+      </div>
+    </div>
+
+    <div class="hint">
+      File will be formatted as follows: full name for first appearance; last name only each appearance after the first; new line for each speaker change.
+    </div>
+
+    <button id="btnFormat">Format & Download</button>
+
+    <h3>Preview</h3>
+    <pre id="transcriptOut"></pre>
+  </div>
+
+  <div class="card">
+    <h2>Segment Keywords Navigator</h2>
+    <label>Paste segment from transcript:</label>
+    <textarea id="segment" rows="8"></textarea>
+    <button id="btnAnalyze">Analyze Segment</button>
+
+    <h3>Keywords</h3>
+    <pre id="keywordsOut"></pre>
+  </div>
+
+  <div class="card">
+    <h2>Location Finder</h2>
+    <label>Upload .srt file or paste transcript text:</label>
+    <input id="locationFile" type="file" accept=".srt,.txt" />
+    <div class="hint">Or paste text directly:</div>
+    <textarea id="locationText" rows="6"></textarea>
+
+    <div class="row">
+      <div>
+        <label>Interviewer name (to exclude)</label>
+        <input id="locationInterviewer" type="text" placeholder="e.g., Camron Amin" />
+      </div>
+      <div>
+        <label>Interviewee name (to exclude)</label>
+        <input id="locationInterviewee" type="text" placeholder="e.g., Stan Henderson" />
+      </div>
+    </div>
+
+    <button id="btnFindLocations">Find Locations</button>
+
+    <h3>Locations Found</h3>
+    <pre id="locationsOut"></pre>
+  </div>
+
+  <div class="card">
+    <h2>Retired Faculty Identifier</h2>
+    <label>Upload .srt file:</label>
+    <input id="facultyFile" type="file" accept=".srt" />
+
+    <button id="btnFindFaculty">Find Faculty Mentions</button>
+
+    <h3>Faculty Found</h3>
+    <pre id="facultyOut"></pre>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="./script.js"></script>
+</body>
+</html>
