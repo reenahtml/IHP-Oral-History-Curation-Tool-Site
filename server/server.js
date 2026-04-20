@@ -989,11 +989,48 @@ function findFacultyInSrt(srtContent) {
       }
     }
 
-    // Check for last names
+    // Check for last names — but only when used as a person reference,
+    // not as part of a company/brand/place name.
+    // Skip if the last name already matched as part of a full name above.
     for (const [lastName, fullNames] of FACULTY_BY_LAST_NAME) {
-      const regex = new RegExp(`\\b${lastName}\\b`, 'i');
-      if (regex.test(text)) {
-        // Add all matching faculty with this last name
+      // Skip if every faculty member with this last name was already matched by full name in this block
+      const allAlreadyMatched = fullNames.every((fn) => {
+        const fullRegex = new RegExp(`\\b${fn.replace(/\s+/g, '\\s+')}\\b`, 'i');
+        return fullRegex.test(text);
+      });
+      if (allAlreadyMatched) continue;
+
+      const regex = new RegExp(`\\b${lastName}\\b`, 'ig');
+      let match;
+      while ((match = regex.exec(text)) !== null) {
+        // Look at the words immediately before and after the match
+        const beforeRaw = text.slice(Math.max(0, match.index - 40), match.index);
+        const afterRaw = text.slice(match.index + lastName.length, match.index + lastName.length + 40);
+        const before = beforeRaw.toLowerCase();
+        const after = afterRaw.toLowerCase();
+
+        // Skip if surrounded by non-person context (companies, brands, places,
+        // employment references like "job with/at Ford", etc.)
+        const nonPersonContext = /\b(motor|motors|company|companies|corp|corporation|inc|plant|plants|factory|factories|foundation|building|buildings|hall|field|road|street|avenue|boulevard|drive|highway|bridge|park|airport|hospital|museum|library|theater|theatre|center|lake|river|brand|model|car|cars|vehicle|truck|hotel|tower|plaza|estate|job|jobs|work|worked|working|hire|hired|employ|employed|engineer|engineered|assembly|line|shift|union|wage|wages|salary|retire|retired|pension)\b/;
+        const employerPattern = /\b(at|with|for|from|join|joined|joining|left|leaving)\s*$/;
+        if (nonPersonContext.test(before) || nonPersonContext.test(after)) continue;
+        if (employerPattern.test(before)) continue;
+
+        // Also skip if preceded by a first name that doesn't match any faculty first name
+        // (e.g., "Henry Ford" — Henry is not the first name of any Ford in our list)
+        const precedingNameMatch = beforeRaw.match(/\b([A-Za-z]+)\s*$/);
+        if (precedingNameMatch) {
+          const precedingWord = precedingNameMatch[1];
+          const isKnownFirstName = fullNames.some((fn) => {
+            const firstName = fn.split(/\s+/)[0];
+            return firstName.toLowerCase() === precedingWord.toLowerCase();
+          });
+          const looksLikeFirstName = /^[A-Z][a-z]{2,}$/.test(precedingWord);
+          // If preceded by a capitalized name that ISN'T the faculty member's first name, skip
+          if (looksLikeFirstName && !isKnownFirstName) continue;
+        }
+
+        // Valid person reference — add all faculty with this last name
         for (const fullName of fullNames) {
           if (!results.has(fullName)) {
             results.set(fullName, []);
@@ -1002,6 +1039,7 @@ function findFacultyInSrt(srtContent) {
             results.get(fullName).push(timestamp);
           }
         }
+        break; // one valid match per block is enough
       }
     }
   }
@@ -1036,5 +1074,216 @@ app.post("/faculty", upload.single("file"), (req, res) => {
   }
 });
 
+/* -------------------- Subject Term Matcher -------------------- */
+
+const fs = require("fs");
+const THESAURUS_TERMS = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "thesaurus.json"), "utf-8")
+);
+
+// Words too generic to be meaningful signals on their own.
+// These appear in nearly every thesaurus term or in common speech
+// and cause false matches when used as the sole overlap.
+const GENERIC_WORDS = new Set([
+  // Structural facet words
+  "united", "states", "history", "century", "20th", "21st", "19th",
+  "anecdotes", "attitudes", "etc", "aspects", "conditions", "life",
+  "customs", "law", "legislation", "evaluation",
+  "interviews", "biography", "prevention", "services", "social",
+  "moral", "ethical", "psychological", "sociological", "economic",
+  "management", "cross-cultural", "studies", "marketing", "public",
+  "congresses",
+  // Words that appear in most thesaurus terms but carry no topical signal
+  "college", "colleges", "university", "universities", "students",
+  "student", "teachers", "teacher", "education", "higher",
+  "american", "women", "united", "states", "men", "people",
+  "administrators", "members", "affairs", "work", "staff",
+  "faculty", "department", "professional", "training",
+  "employment", "selection", "appointment", "relationships",
+  "activity", "political", "religious", "mental", "health",
+  "promotion", "promotions", "rating", "recruiting",
+  "counseling", "financial", "information", "cooperation",
+  // Common English words that slip through as facet tokens
+  "and", "for", "with", "the", "from", "into", "about", "over",
+  "after", "before", "between", "under", "their", "them", "other",
+  "also", "been", "being", "have", "has", "had", "that", "this",
+  "these", "those", "which", "what", "when", "where", "who", "how",
+  "not", "all", "each", "every", "both", "few", "more", "most",
+  "some", "such", "than", "too", "very", "can", "will", "just",
+  "don", "should", "now", "use", "her", "his", "its", "our",
+  "center", "against", "part", "time",
+  // Geographic terms that are context not subject
+  "michigan", "dearborn", "ann", "arbor", "region", "north"
+]);
+
+// Build an index: for each term, extract the distinguishing concept tokens.
+// We separate "distinguishing" words (topical signal) from "generic" words
+// (appear in most terms). A match is only meaningful when the distinguishing
+// words overlap with the input text.
+const thesaurusIndex = THESAURUS_TERMS.map((term) => {
+  const facets = term.split("--").map((f) => f.trim());
+
+  const distinguishing = new Set(); // topical signal words
+  const generic = new Set();        // common filler words
+  const conceptPhrases = [];        // full facet phrases for substring matching
+
+  for (const facet of facets) {
+    const cleaned = facet.replace(/["\u201C\u201D]/g, "").trim();
+    const lc = cleaned.toLowerCase();
+
+    // Skip pure geographic/temporal facets
+    if (lc === "united states" || lc === "michigan" || lc === "ann arbor" ||
+        /^\d{2}(st|nd|rd|th)\s+century$/.test(lc) || lc === "anecdotes" ||
+        lc === "attitudes") continue;
+
+    conceptPhrases.push(lc);
+
+    const words = lc.replace(/[^a-z0-9'\s-]/g, " ").split(/\s+/).filter(Boolean);
+    for (const w of words) {
+      if (w.length < 3) continue;
+      if (GENERIC_WORDS.has(w)) {
+        generic.add(w);
+      } else {
+        distinguishing.add(w);
+      }
+    }
+  }
+
+  return {
+    term,
+    distinguishing: [...distinguishing],
+    generic: [...generic],
+    conceptPhrases
+  };
+});
+
+// Simple stemmer: strip common suffixes to allow "newspapers" to match "newspaper", etc.
+function stem(word) {
+  return word
+    .replace(/ies$/, "y")
+    .replace(/ves$/, "f")
+    .replace(/(s|ed|ing|ment|tion|ness|ity|ous|ive|able|ible|ful|less|ly)$/, "")
+    .replace(/(.)\1$/, "$1"); // collapsed double letters from suffix removal
+}
+
+function matchSubjects(text, maxResults = 20) {
+  const textLower = text.toLowerCase();
+  const textTokens = textLower
+    .replace(/[^a-z0-9'\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  const textTokenSet = new Set(textTokens);
+
+  // Also build a stemmed token set for fuzzy matching
+  const textStemSet = new Set(textTokens.map(stem));
+
+  // Build bigrams from text for phrase matching
+  const textBigrams = new Set();
+  for (let i = 0; i < textTokens.length - 1; i++) {
+    textBigrams.add(textTokens[i] + " " + textTokens[i + 1]);
+  }
+
+  const scored = [];
+
+  for (const entry of thesaurusIndex) {
+    // Count how many DISTINGUISHING words from this term appear in the text.
+    // Use both exact and stemmed matching.
+    let distMatches = 0;
+    for (const w of entry.distinguishing) {
+      if (textTokenSet.has(w) || textStemSet.has(stem(w))) {
+        distMatches++;
+      }
+    }
+
+    // A term must have at least one distinguishing word match to be relevant.
+    if (distMatches === 0) continue;
+
+    // For terms with 2+ distinguishing words, require at least 2 matches.
+    // This prevents single-word false positives.
+    if (entry.distinguishing.length >= 2 && distMatches < 2) continue;
+
+    let score = 0;
+
+    // Coverage of distinguishing words (how much of the term's topic is present)
+    const distCoverage = entry.distinguishing.length > 0
+      ? distMatches / entry.distinguishing.length
+      : 0;
+
+    // Require meaningful coverage: at least 50% of distinguishing words must match
+    if (distCoverage < 0.5) continue;
+
+    score += distCoverage * 10;
+
+    // Raw count of distinguishing matches (more = stronger signal)
+    score += distMatches * 3;
+
+    // Large bonus for multi-word phrase matches in the text (very strong signal).
+    // The phrase must contain at least one distinguishing word.
+    for (const phrase of entry.conceptPhrases) {
+      if (phrase.length >= 8 && phrase.includes(" ") && textLower.includes(phrase)) {
+        const phraseHasDistinguishing = entry.distinguishing.some((d) => phrase.includes(d));
+        if (phraseHasDistinguishing) {
+          score += 15;
+        }
+      }
+    }
+
+    // Bonus for bigram overlap between term phrases and text
+    for (const phrase of entry.conceptPhrases) {
+      const phraseWords = phrase.split(/\s+/).filter((w) => w.length >= 3);
+      if (phraseWords.length >= 2) {
+        for (let i = 0; i < phraseWords.length - 1; i++) {
+          const bi = phraseWords[i] + " " + phraseWords[i + 1];
+          const hasSignal = !GENERIC_WORDS.has(phraseWords[i]) || !GENERIC_WORDS.has(phraseWords[i + 1]);
+          if (hasSignal && textBigrams.has(bi)) {
+            score += 8;
+          }
+        }
+      }
+    }
+
+    // Penalty for very specific sub-faceted terms (prefer broader matches)
+    const facetCount = entry.term.split("--").length;
+    if (facetCount > 3) score *= 0.85;
+    if (facetCount > 4) score *= 0.85;
+
+    scored.push({ term: entry.term, score });
+  }
+
+  // Sort by score descending
+  scored.sort((a, b) => b.score - a.score);
+
+  // Deduplicate: keep only the highest-scoring term per base heading
+  const results = [];
+  const seenBases = new Set();
+
+  for (const item of scored) {
+    if (results.length >= maxResults) break;
+
+    const base = item.term.split("--")[0].trim().toLowerCase();
+    if (seenBases.has(base)) continue;
+    seenBases.add(base);
+
+    results.push(item.term);
+  }
+
+  return results;
+}
+
+app.post("/subjects", (req, res) => {
+  try {
+    const text = (req.body.text || "").trim();
+    if (!text) return res.status(400).json({ error: "Missing text." });
+
+    const maxResults = parseInt(req.body.maxResults) || 20;
+    const subjects = matchSubjects(text, maxResults);
+
+    res.json({ subjects });
+  } catch (e) {
+    res.status(500).json({ error: String(e) });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Backend running on port ${PORT}`));
+

@@ -250,7 +250,41 @@ async function findFaculty() {
   }
 }
 
+async function findSubjects() {
+  const text = document.getElementById("subjectText").value.trim();
+
+  if (!text) return alert("Paste transcript text first");
+
+  document.getElementById("subjectsOut").textContent = "Matching subject terms...";
+
+  try {
+    const res = await fetch(`${apiBase}/subjects`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text })
+    });
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      document.getElementById("subjectsOut").textContent = `Error: ${data.error || res.statusText}`;
+      return;
+    }
+
+    if (!data.subjects || data.subjects.length === 0) {
+      document.getElementById("subjectsOut").textContent = "No matching subject terms found.";
+      return;
+    }
+
+    document.getElementById("subjectsOut").textContent =
+      data.subjects.map(s => `- ${s}`).join("\n");
+  } catch (err) {
+    document.getElementById("subjectsOut").textContent = `Error: ${err.message}`;
+  }
+}
+
 document.getElementById("btnFormat").addEventListener("click", formatTranscript);
 document.getElementById("btnAnalyze").addEventListener("click", analyzeSegment);
 document.getElementById("btnFindLocations").addEventListener("click", findLocations);
 document.getElementById("btnFindFaculty").addEventListener("click", findFaculty);
+document.getElementById("btnFindSubjects").addEventListener("click", findSubjects);
